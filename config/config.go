@@ -57,6 +57,9 @@ type RedisConfig struct {
 }
 
 type EmailConfig struct {
+	Provider      string `yaml:"provider"`
+	APIKey        string `yaml:"-"`
+	From          string `yaml:"from"`
 	SMTPHost      string `yaml:"smtpHost"`
 	SMTPPort      int    `yaml:"smtpPort"`
 	SMTPUsername  string `yaml:"smtpUsername"`
@@ -66,8 +69,26 @@ type EmailConfig struct {
 	PublicBaseURL string `yaml:"publicBaseUrl"`
 }
 
+func (c EmailConfig) EffectiveProvider() string {
+	provider := strings.ToLower(strings.TrimSpace(c.Provider))
+	if provider != "" {
+		return provider
+	}
+	if strings.TrimSpace(c.SMTPHost) != "" || strings.TrimSpace(c.SMTPUsername) != "" || c.SMTPPassword != "" || strings.TrimSpace(c.SMTPFrom) != "" {
+		return "smtp"
+	}
+	return ""
+}
+
+func (c EmailConfig) EffectiveFrom() string {
+	if strings.TrimSpace(c.From) != "" {
+		return strings.TrimSpace(c.From)
+	}
+	return strings.TrimSpace(c.SMTPFrom)
+}
+
 func (c EmailConfig) Configured() bool {
-	return strings.TrimSpace(c.SMTPHost) != "" && strings.TrimSpace(c.SMTPFrom) != "" && strings.TrimSpace(c.PublicBaseURL) != ""
+	return c.EffectiveProvider() != "" && validateEmailConfig(c) == nil
 }
 
 type AuthConfig struct {
@@ -270,33 +291,8 @@ func (c Config) Validate() error {
 		}
 	}
 
-	emailCfg := c.Email
-	emailValues := []string{emailCfg.SMTPHost, emailCfg.SMTPUsername, emailCfg.SMTPPassword, emailCfg.SMTPFrom, emailCfg.PublicBaseURL}
-	emailConfigured := false
-	for _, value := range emailValues {
-		if strings.TrimSpace(value) != "" {
-			emailConfigured = true
-		}
-	}
-	if emailConfigured {
-		if strings.TrimSpace(emailCfg.SMTPHost) == "" || strings.TrimSpace(emailCfg.SMTPFrom) == "" || strings.TrimSpace(emailCfg.PublicBaseURL) == "" {
-			return fmt.Errorf("%w: SMTP_HOST, SMTP_FROM and AUTH_PUBLIC_BASE_URL are required together", ErrEmailConfigInvalid)
-		}
-		if emailCfg.SMTPPort <= 0 || emailCfg.SMTPPort > 65535 {
-			return fmt.Errorf("%w: SMTP_PORT is invalid", ErrEmailConfigInvalid)
-		}
-		switch strings.ToLower(strings.TrimSpace(emailCfg.SMTPTLSMode)) {
-		case "starttls", "tls", "none":
-		default:
-			return fmt.Errorf("%w: SMTP_TLS_MODE must be starttls, tls or none", ErrEmailConfigInvalid)
-		}
-		if _, err := mail.ParseAddress(strings.TrimSpace(emailCfg.SMTPFrom)); err != nil {
-			return fmt.Errorf("%w: SMTP_FROM is invalid", ErrEmailConfigInvalid)
-		}
-		publicURL, err := url.Parse(strings.TrimSpace(emailCfg.PublicBaseURL))
-		if err != nil || (publicURL.Scheme != "http" && publicURL.Scheme != "https") || publicURL.Host == "" || publicURL.User != nil || publicURL.RawQuery != "" || publicURL.Fragment != "" {
-			return fmt.Errorf("%w: AUTH_PUBLIC_BASE_URL must be an HTTP(S) origin without credentials, query or fragment", ErrEmailConfigInvalid)
-		}
+	if err := validateEmailConfig(c.Email); err != nil {
+		return err
 	}
 
 	if c.Environment == "production" {
@@ -308,6 +304,48 @@ func (c Config) Validate() error {
 		}
 	}
 
+	return nil
+}
+
+func validateEmailConfig(emailCfg EmailConfig) error {
+	provider := emailCfg.EffectiveProvider()
+	from := emailCfg.EffectiveFrom()
+	if strings.TrimSpace(emailCfg.Provider) == "" && strings.TrimSpace(emailCfg.APIKey) != "" {
+		return fmt.Errorf("%w: EMAIL_PROVIDER is required when EMAIL_API_KEY is set", ErrEmailConfigInvalid)
+	}
+	if provider == "" {
+		if strings.TrimSpace(emailCfg.From) != "" {
+			return fmt.Errorf("%w: EMAIL_PROVIDER or SMTP_HOST is required when EMAIL_FROM is set", ErrEmailConfigInvalid)
+		}
+		return nil
+	}
+	switch provider {
+	case "resend", "sendgrid":
+		if strings.TrimSpace(emailCfg.APIKey) == "" || from == "" || strings.TrimSpace(emailCfg.PublicBaseURL) == "" {
+			return fmt.Errorf("%w: EMAIL_API_KEY, EMAIL_FROM and AUTH_PUBLIC_BASE_URL are required together for %s", ErrEmailConfigInvalid, provider)
+		}
+	case "smtp":
+		if strings.TrimSpace(emailCfg.SMTPHost) == "" || from == "" || strings.TrimSpace(emailCfg.PublicBaseURL) == "" {
+			return fmt.Errorf("%w: SMTP_HOST, EMAIL_FROM or SMTP_FROM, and AUTH_PUBLIC_BASE_URL are required together", ErrEmailConfigInvalid)
+		}
+		if emailCfg.SMTPPort <= 0 || emailCfg.SMTPPort > 65535 {
+			return fmt.Errorf("%w: SMTP_PORT is invalid", ErrEmailConfigInvalid)
+		}
+		switch strings.ToLower(strings.TrimSpace(emailCfg.SMTPTLSMode)) {
+		case "starttls", "tls", "none":
+		default:
+			return fmt.Errorf("%w: SMTP_TLS_MODE must be starttls, tls or none", ErrEmailConfigInvalid)
+		}
+	default:
+		return fmt.Errorf("%w: EMAIL_PROVIDER must be resend, sendgrid or smtp", ErrEmailConfigInvalid)
+	}
+	if _, err := mail.ParseAddress(from); err != nil {
+		return fmt.Errorf("%w: EMAIL_FROM is invalid", ErrEmailConfigInvalid)
+	}
+	publicURL, err := url.Parse(strings.TrimSpace(emailCfg.PublicBaseURL))
+	if err != nil || (publicURL.Scheme != "http" && publicURL.Scheme != "https") || publicURL.Host == "" || publicURL.User != nil || publicURL.RawQuery != "" || publicURL.Fragment != "" {
+		return fmt.Errorf("%w: AUTH_PUBLIC_BASE_URL must be an HTTP(S) origin without credentials, query or fragment", ErrEmailConfigInvalid)
+	}
 	return nil
 }
 
@@ -525,6 +563,15 @@ func applyEnvOverrides(cfg *Config) error {
 	if v := os.Getenv("TRUSTED_PROXIES"); v != "" {
 		cfg.HttpServer.TrustedProxies = splitCommaSeparated(v)
 	}
+	if v := os.Getenv("EMAIL_PROVIDER"); v != "" {
+		cfg.Email.Provider = v
+	}
+	if v := os.Getenv("EMAIL_API_KEY"); v != "" {
+		cfg.Email.APIKey = v
+	}
+	if v := os.Getenv("EMAIL_FROM"); v != "" {
+		cfg.Email.From = v
+	}
 	if v := os.Getenv("SMTP_HOST"); v != "" {
 		cfg.Email.SMTPHost = v
 	}
@@ -566,6 +613,10 @@ func applyDefaults(cfg *Config) {
 		emailCfg.SMTPTLSMode = "starttls"
 	}
 	emailCfg.SMTPTLSMode = strings.ToLower(strings.TrimSpace(emailCfg.SMTPTLSMode))
+	emailCfg.Provider = strings.ToLower(strings.TrimSpace(emailCfg.Provider))
+	emailCfg.APIKey = strings.TrimSpace(emailCfg.APIKey)
+	emailCfg.From = strings.TrimSpace(emailCfg.From)
+	emailCfg.SMTPFrom = strings.TrimSpace(emailCfg.SMTPFrom)
 	emailCfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(emailCfg.PublicBaseURL), "/")
 
 	if strings.TrimSpace(cfg.Environment) == "" {

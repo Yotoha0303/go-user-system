@@ -255,9 +255,12 @@ func run(deps appDeps) error {
 		},
 		RegistrationEnabled: &registrationEnabled,
 		SecureCookies:       cfg.Auth.RefreshCookie.Secure,
-		EmailMailer: mailer.NewSMTPMailer(mailer.SMTPConfig{
-			Host: cfg.Email.SMTPHost, Port: cfg.Email.SMTPPort, Username: cfg.Email.SMTPUsername,
-			Password: cfg.Email.SMTPPassword, From: cfg.Email.SMTPFrom, TLSMode: cfg.Email.SMTPTLSMode,
+		EmailMailer: mailer.New(mailer.Config{
+			Provider: cfg.Email.Provider, APIKey: cfg.Email.APIKey, From: cfg.Email.EffectiveFrom(),
+			SMTP: mailer.SMTPConfig{
+				Host: cfg.Email.SMTPHost, Port: cfg.Email.SMTPPort, Username: cfg.Email.SMTPUsername,
+				Password: cfg.Email.SMTPPassword, From: cfg.Email.SMTPFrom, TLSMode: cfg.Email.SMTPTLSMode,
+			},
 		}),
 		PublicBaseURL:  cfg.Email.PublicBaseURL,
 		TrustedProxies: cfg.HttpServer.TrustedProxies,
