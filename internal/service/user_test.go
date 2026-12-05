@@ -107,13 +107,18 @@ func openServiceDryRunDB(t *testing.T) *gorm.DB {
 }
 
 type fakeUserStore struct {
-	userByUsername     *model.User
-	userByUsernameErr  error
-	userByID           *model.User
-	userByIDErr        error
-	createErr          error
-	updateNicknameErr  error
-	updateLastLoginErr error
+	userByUsername       *model.User
+	userByUsernameErr    error
+	userByEmail          *model.User
+	userByEmailErr       error
+	usersByIdentifier    []model.User
+	usersByIdentifierErr error
+	updatedEmail         string
+	userByID             *model.User
+	userByIDErr          error
+	createErr            error
+	updateNicknameErr    error
+	updateLastLoginErr   error
 
 	createdUser                   *model.User
 	updatedUserID                 int64
@@ -143,6 +148,37 @@ func (s *fakeUserStore) CreateUser(ctx context.Context, db *gorm.DB, user *model
 func (s *fakeUserStore) GetUserByUsername(ctx context.Context, db *gorm.DB, username string) (*model.User, error) {
 	s.getUsernameInput = username
 	return s.userByUsername, s.userByUsernameErr
+}
+
+func (s *fakeUserStore) GetUserByEmail(ctx context.Context, db *gorm.DB, email string) (*model.User, error) {
+	if s.userByEmailErr != nil {
+		return s.userByEmail, s.userByEmailErr
+	}
+	if s.userByEmail == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return s.userByEmail, nil
+}
+
+func (s *fakeUserStore) GetUsersByIdentifier(ctx context.Context, db *gorm.DB, identifier string) ([]model.User, error) {
+	if s.usersByIdentifierErr != nil {
+		return nil, s.usersByIdentifierErr
+	}
+	if s.usersByIdentifier != nil {
+		return s.usersByIdentifier, nil
+	}
+	if s.userByUsernameErr != nil && !errors.Is(s.userByUsernameErr, gorm.ErrRecordNotFound) {
+		return nil, s.userByUsernameErr
+	}
+	if s.userByUsername != nil {
+		return []model.User{*s.userByUsername}, nil
+	}
+	return nil, nil
+}
+
+func (s *fakeUserStore) UpdateEmailByID(ctx context.Context, db *gorm.DB, id int64, email string) error {
+	s.updatedEmail = email
+	return nil
 }
 
 func (s *fakeUserStore) GetUserByID(ctx context.Context, db *gorm.DB, id int64) (*model.User, error) {
@@ -290,7 +326,7 @@ func TestDaoUserStoreDelegatesToDAO(t *testing.T) {
 func TestRegisterValidatesUsernameLength(t *testing.T) {
 	userService := NewUserService(nil)
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "ab",
 		Password: "123456",
 	})
@@ -303,7 +339,7 @@ func TestRegisterValidatesUsernameLength(t *testing.T) {
 func TestRegisterValidatesPasswordLength(t *testing.T) {
 	userService := NewUserService(nil)
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "alice",
 		Password: "12345",
 	})
@@ -328,7 +364,7 @@ func TestValidatePasswordBoundaries(t *testing.T) {
 func TestRegisterRequiresDatabase(t *testing.T) {
 	userService := NewUserService(nil)
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "alice",
 		Password: "123456789012",
 	})
@@ -415,7 +451,7 @@ func TestRegisterCreatesActiveUserWithTrimmedUsernameAndHashedPassword(t *testin
 	store := &fakeUserStore{userByUsernameErr: gorm.ErrRecordNotFound}
 	userService := newUnitUserService(store)
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "  alice  ",
 		Password: "password1234",
 	})
@@ -455,7 +491,7 @@ func TestRegisterAssignsUserRoleToRegularUser(t *testing.T) {
 	userService.db = openServiceDryRunDB(t)
 	userService.rbacRepo = rbacRepo
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "alice",
 		Password: "password1234",
 	})
@@ -477,7 +513,7 @@ func TestRegisterAssignsOnlyUserRoleToFirstUser(t *testing.T) {
 	userService.db = openServiceDryRunDB(t)
 	userService.rbacRepo = rbacRepo
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "alice",
 		Password: "password1234",
 	})
@@ -494,7 +530,7 @@ func TestRegisterRejectsExistingUsername(t *testing.T) {
 	store := &fakeUserStore{userByUsername: &model.User{ID: 1, Username: "alice"}}
 	userService := newUnitUserService(store)
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "alice",
 		Password: "password1234",
 	})
@@ -508,7 +544,7 @@ func TestRegisterWrapsUsernameLookupError(t *testing.T) {
 	store := &fakeUserStore{userByUsernameErr: errors.New("lookup failed")}
 	userService := newUnitUserService(store)
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "alice",
 		Password: "password1234",
 	})
@@ -520,7 +556,7 @@ func TestRegisterRejectsPasswordOverBcryptLimit(t *testing.T) {
 	store := &fakeUserStore{userByUsernameErr: gorm.ErrRecordNotFound}
 	userService := newUnitUserService(store)
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "alice",
 		Password: strings.Repeat("a", MaxPasswordBytes+1),
 	})
@@ -535,7 +571,7 @@ func TestRegisterWrapsCreateUserError(t *testing.T) {
 	}
 	userService := newUnitUserService(store)
 
-	err := userService.Register(context.Background(), request.RegisterRequest{
+	_, err := userService.Register(context.Background(), request.RegisterRequest{
 		Username: "alice",
 		Password: "password1234",
 	})
@@ -842,7 +878,7 @@ func TestUserServiceIntegrationRegisterLoginProfileAndNickname(t *testing.T) {
 	username := testutil.UniqueName(t, "svc_user")
 	password := "password1234"
 
-	err := userService.Register(ctx, request.RegisterRequest{
+	_, err := userService.Register(ctx, request.RegisterRequest{
 		Username: "  " + username + "  ",
 		Password: password,
 	})
@@ -878,7 +914,7 @@ func TestUserServiceIntegrationRegisterLoginProfileAndNickname(t *testing.T) {
 		t.Fatalf("expected registered user role [user], got %v", roleCodes)
 	}
 
-	err = userService.Register(ctx, request.RegisterRequest{
+	_, err = userService.Register(ctx, request.RegisterRequest{
 		Username: username,
 		Password: password,
 	})

@@ -29,6 +29,36 @@ var (
 		"username already exists",
 	)
 
+	ErrEmailInvalid = apperror.New(
+		http.StatusBadRequest,
+		response.CodeEmailInvalid,
+		"email is invalid",
+	)
+
+	ErrEmailAlreadyExists = apperror.New(
+		http.StatusConflict,
+		response.CodeEmailAlreadyExists,
+		"email already exists",
+	)
+
+	ErrEmailTokenInvalid = apperror.New(
+		http.StatusBadRequest,
+		response.CodeEmailTokenInvalid,
+		"email link is invalid or expired",
+	)
+
+	ErrEmailDeliveryUnavailable = apperror.New(
+		http.StatusServiceUnavailable,
+		response.CodeEmailDeliveryUnavailable,
+		"email delivery is not configured",
+	)
+
+	ErrEmailRateLimited = apperror.New(
+		http.StatusTooManyRequests,
+		response.CodeEmailRateLimited,
+		"too many email requests",
+	)
+
 	ErrUserNotFound = apperror.New(
 		http.StatusNotFound,
 		response.CodeUserNotFound,
@@ -56,7 +86,7 @@ var (
 	ErrInvalidCredentials = apperror.New(
 		http.StatusUnauthorized,
 		response.CodeLoginFailed,
-		"username or password incorrect",
+		"account or password incorrect",
 	)
 
 	ErrInvalidUserID = apperror.New(

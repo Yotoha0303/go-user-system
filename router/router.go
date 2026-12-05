@@ -23,6 +23,8 @@ type AuthRuntime struct {
 	LoginRateLimit      service.LoginRateLimit
 	RegistrationEnabled *bool
 	SecureCookies       bool
+	EmailMailer         service.Mailer
+	PublicBaseURL       string
 	TrustedProxies      []string
 	RequestTimeout      time.Duration
 }
@@ -46,7 +48,7 @@ func SetupRouter(db *gorm.DB, logger *slog.Logger, tokenManager *auth.TokenManag
 		middleware.Recovery(logger),
 	)
 
-	userService := service.NewUserService(db)
+	userService := service.NewUserServiceWithOptions(db, service.UserServiceOptions{Mailer: runtime.EmailMailer, PublicBaseURL: runtime.PublicBaseURL})
 	authService := service.NewAuthService(db)
 	var healthCheckers []handler.HealthChecker
 	if runtime.StateStore != nil {
@@ -103,6 +105,9 @@ func registerAuthRoutes(rg *gin.RouterGroup, userHandler *handler.UserHandler, r
 			auth.POST("/register", userHandler.RegisterHandler)
 		}
 		auth.POST("/login", userHandler.LoginHandler)
+		auth.POST("/email/verify", userHandler.VerifyEmailHandler)
+		auth.POST("/password/forgot", userHandler.ForgotPasswordHandler)
+		auth.POST("/password/reset", userHandler.ResetPasswordHandler)
 		auth.POST("/refresh", userHandler.RefreshTokenHandler)
 		auth.POST("/logout", userHandler.LogoutHandler)
 
@@ -124,6 +129,8 @@ func registerUsersRoutes(
 		users.GET("/me/authorization", rbacHandler.GetMyAuthorizationHandler)
 		users.PUT("/me/profile", middleware.RequirePermission(rbacService, model.PermissionProfileUpdate), userHandler.UpdateProfileHandler)
 		users.PATCH("/me/update/password", middleware.RequirePermission(rbacService, model.PermissionPasswordUpdate), userHandler.UpdateUserPasswordHandler)
+		users.PUT("/me/email", middleware.RequirePermission(rbacService, model.PermissionProfileUpdate), userHandler.UpdateEmailHandler)
+		users.POST("/me/email/verification", middleware.RequirePermission(rbacService, model.PermissionProfileUpdate), userHandler.ResendEmailVerificationHandler)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"go-user-system/internal/auth"
 	"go-user-system/internal/authstate"
 	"go-user-system/internal/buildinfo"
+	"go-user-system/internal/mailer"
 	"go-user-system/internal/request"
 	"go-user-system/internal/service"
 	"go-user-system/pkg/database"
@@ -254,8 +255,13 @@ func run(deps appDeps) error {
 		},
 		RegistrationEnabled: &registrationEnabled,
 		SecureCookies:       cfg.Auth.RefreshCookie.Secure,
-		TrustedProxies:      cfg.HttpServer.TrustedProxies,
-		RequestTimeout:      cfg.HttpServer.Server.Timeout,
+		EmailMailer: mailer.NewSMTPMailer(mailer.SMTPConfig{
+			Host: cfg.Email.SMTPHost, Port: cfg.Email.SMTPPort, Username: cfg.Email.SMTPUsername,
+			Password: cfg.Email.SMTPPassword, From: cfg.Email.SMTPFrom, TLSMode: cfg.Email.SMTPTLSMode,
+		}),
+		PublicBaseURL:  cfg.Email.PublicBaseURL,
+		TrustedProxies: cfg.HttpServer.TrustedProxies,
+		RequestTimeout: cfg.HttpServer.Server.Timeout,
 	})
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)

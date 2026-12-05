@@ -41,10 +41,30 @@ type fakeUserService struct {
 	updateCtx      context.Context
 }
 
-func (s *fakeUserService) Register(ctx context.Context, req request.RegisterRequest) error {
+func (s *fakeUserService) Register(ctx context.Context, req request.RegisterRequest) (*service.RegisterResult, error) {
 	s.registerCalled = true
 	s.registerCtx = ctx
-	return s.registerErr
+	if s.registerErr != nil {
+		return nil, s.registerErr
+	}
+	var email *string
+	status := service.EmailDeliveryNotRequired
+	if req.Email != "" {
+		email = &req.Email
+		status = service.EmailDeliverySent
+	}
+	return &service.RegisterResult{User: &model.User{ID: 1, Username: req.Username, Email: email, Nickname: req.Username, Status: model.UserStatusActive}, DeliveryStatus: status}, nil
+}
+func (s *fakeUserService) VerifyEmail(ctx context.Context, token string) error { return nil }
+func (s *fakeUserService) ResendEmailVerification(ctx context.Context, userID int64) (*service.EmailStatusResult, error) {
+	return &service.EmailStatusResult{DeliveryStatus: service.EmailDeliverySent}, nil
+}
+func (s *fakeUserService) UpdateEmail(ctx context.Context, userID int64, req request.UpdateEmailRequest) (*service.EmailStatusResult, error) {
+	return &service.EmailStatusResult{Email: &req.Email, DeliveryStatus: service.EmailDeliverySent}, nil
+}
+func (s *fakeUserService) ForgotPassword(ctx context.Context, email string) error { return nil }
+func (s *fakeUserService) ResetPassword(ctx context.Context, req request.ResetPasswordRequest) error {
+	return nil
 }
 
 func (s *fakeUserService) Login(ctx context.Context, req request.LoginRequest) (*model.User, error) {

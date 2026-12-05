@@ -25,11 +25,16 @@ const (
 )
 
 type UserService interface {
-	Register(ctx context.Context, req request.RegisterRequest) error
+	Register(ctx context.Context, req request.RegisterRequest) (*service.RegisterResult, error)
 	Login(ctx context.Context, req request.LoginRequest) (*model.User, error)
 	GetProfile(ctx context.Context, userID int64) (*model.User, error)
 	UpdateNickname(ctx context.Context, userID int64, nickname string) error
 	UpdateUserPassword(ctx context.Context, userID int64, req request.UpdatePasswordRequest) error
+	VerifyEmail(ctx context.Context, token string) error
+	ResendEmailVerification(ctx context.Context, userID int64) (*service.EmailStatusResult, error)
+	UpdateEmail(ctx context.Context, userID int64, req request.UpdateEmailRequest) (*service.EmailStatusResult, error)
+	ForgotPassword(ctx context.Context, email string) error
+	ResetPassword(ctx context.Context, req request.ResetPasswordRequest) error
 }
 
 type AuthSessionService interface {
@@ -103,12 +108,15 @@ func (h *UserHandler) RegisterHandler(c *gin.Context) {
 		return
 	}
 
-	if err := h.userService.Register(c.Request.Context(), req); err != nil {
+	result, err := h.userService.Register(c.Request.Context(), req)
+	if err != nil {
 		handleError(c, err, response.CodeRegisterFailed, "register failed")
 		return
 	}
-
-	response.Success(c, nil)
+	response.Success(c, response.RegisterResponse{
+		User:          userInfoResponse(result.User),
+		EmailDelivery: response.EmailDeliveryResponse{Status: result.DeliveryStatus, Email: result.User.Email},
+	})
 }
 
 // LoginHandler godoc
@@ -135,7 +143,7 @@ func (h *UserHandler) LoginHandler(c *gin.Context) {
 		loginIP = "unknown"
 	}
 	if h.authSessionService != nil {
-		retryAfter, err := h.authSessionService.CheckLoginAllowed(c.Request.Context(), req.Username, loginIP)
+		retryAfter, err := h.authSessionService.CheckLoginAllowed(c.Request.Context(), req.LoginIdentifier(), loginIP)
 		if err != nil {
 			handleError(c, err, response.CodeAuthStateUnavailable, "登录限流检查失败")
 			return
@@ -148,7 +156,7 @@ func (h *UserHandler) LoginHandler(c *gin.Context) {
 	user, err := h.userService.Login(c.Request.Context(), req)
 	if err != nil {
 		if h.authSessionService != nil && errors.Is(err, service.ErrInvalidCredentials) {
-			retryAfter, rateErr := h.authSessionService.RecordLoginFailure(c.Request.Context(), req.Username, loginIP)
+			retryAfter, rateErr := h.authSessionService.RecordLoginFailure(c.Request.Context(), req.LoginIdentifier(), loginIP)
 			if rateErr != nil {
 				handleError(c, rateErr, response.CodeAuthStateUnavailable, "记录登录失败次数失败")
 				return
@@ -161,7 +169,7 @@ func (h *UserHandler) LoginHandler(c *gin.Context) {
 		return
 	}
 	if h.authSessionService != nil {
-		if err := h.authSessionService.ResetLoginFailures(c.Request.Context(), req.Username); err != nil {
+		if err := h.authSessionService.ResetLoginFailures(c.Request.Context(), req.LoginIdentifier()); err != nil {
 			handleError(c, err, response.CodeAuthStateUnavailable, "清理登录失败次数失败")
 			return
 		}
@@ -214,13 +222,7 @@ func (h *UserHandler) LoginHandler(c *gin.Context) {
 		AccessToken:           token,
 		AccessTokenExpiresIn:  h.accessTokenExpiresIn(),
 		RefreshTokenExpiresIn: refreshToken.ExpiresIn,
-		User: response.UserInfoResponse{
-			ID:          user.ID,
-			Username:    user.Username,
-			Nickname:    user.Nickname,
-			Status:      user.Status,
-			LastLoginAt: user.LastLoginAt,
-		},
+		User:                  userInfoResponse(user),
 	})
 }
 
@@ -440,13 +442,7 @@ func (h *UserHandler) MeHandler(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, response.UserInfoResponse{
-		ID:          user.ID,
-		Username:    user.Username,
-		Nickname:    user.Nickname,
-		Status:      user.Status,
-		LastLoginAt: user.LastLoginAt,
-	})
+	response.Success(c, userInfoResponse(user))
 }
 
 // UpdateProfileHandler godoc
@@ -505,6 +501,114 @@ func (h *UserHandler) UpdateProfileHandler(c *gin.Context) {
 	}
 
 	response.Success(c, nil)
+}
+
+func userInfoResponse(user *model.User) response.UserInfoResponse {
+	if user == nil {
+		return response.UserInfoResponse{}
+	}
+	return response.UserInfoResponse{
+		ID:            user.ID,
+		Username:      user.Username,
+		Email:         user.Email,
+		EmailVerified: user.EmailVerifiedAt != nil,
+		Nickname:      user.Nickname,
+		Status:        user.Status,
+		LastLoginAt:   user.LastLoginAt,
+	}
+}
+
+func emailStatusResponse(result *service.EmailStatusResult) response.EmailStatusResponse {
+	if result == nil {
+		return response.EmailStatusResponse{}
+	}
+	return response.EmailStatusResponse{
+		Email:          result.Email,
+		EmailVerified:  result.EmailVerified,
+		DeliveryStatus: result.DeliveryStatus,
+	}
+}
+
+func currentUserID(c *gin.Context) (int64, bool) {
+	value, exists := c.Get("user_id")
+	if !exists {
+		return 0, false
+	}
+	userID, ok := value.(int64)
+	return userID, ok && userID > 0
+}
+
+func (h *UserHandler) VerifyEmailHandler(c *gin.Context) {
+	var req request.VerifyEmailRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeInvalidParams, "参数错误")
+		return
+	}
+	if err := h.userService.VerifyEmail(c.Request.Context(), req.Token); err != nil {
+		handleError(c, err, response.CodeEmailTokenInvalid, "邮箱验证失败")
+		return
+	}
+	response.Success(c, nil)
+}
+
+func (h *UserHandler) ForgotPasswordHandler(c *gin.Context) {
+	var req request.ForgotPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeInvalidParams, "参数错误")
+		return
+	}
+	if err := h.userService.ForgotPassword(c.Request.Context(), req.Email); err != nil {
+		handleError(c, err, response.CodeEmailDeliveryUnavailable, "邮件服务暂不可用")
+		return
+	}
+	response.Success(c, response.ForgotPasswordResponse{Accepted: true})
+}
+
+func (h *UserHandler) ResetPasswordHandler(c *gin.Context) {
+	var req request.ResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeInvalidParams, "参数错误")
+		return
+	}
+	if err := h.userService.ResetPassword(c.Request.Context(), req); err != nil {
+		handleError(c, err, response.CodeEmailTokenInvalid, "重置密码失败")
+		return
+	}
+	h.clearRefreshTokenCookie(c)
+	response.Success(c, nil)
+}
+
+func (h *UserHandler) ResendEmailVerificationHandler(c *gin.Context) {
+	userID, ok := currentUserID(c)
+	if !ok {
+		response.Fail(c, http.StatusUnauthorized, response.CodeTokenUserMissing, "没有找到用户信息")
+		return
+	}
+	result, err := h.userService.ResendEmailVerification(c.Request.Context(), userID)
+	if err != nil {
+		handleError(c, err, response.CodeEmailUpdateFailed, "发送验证邮件失败")
+		return
+	}
+	response.Success(c, emailStatusResponse(result))
+}
+
+func (h *UserHandler) UpdateEmailHandler(c *gin.Context) {
+	userID, ok := currentUserID(c)
+	if !ok {
+		response.Fail(c, http.StatusUnauthorized, response.CodeTokenUserMissing, "没有找到用户信息")
+		return
+	}
+	var req request.UpdateEmailRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeInvalidParams, "参数错误")
+		return
+	}
+	result, err := h.userService.UpdateEmail(c.Request.Context(), userID, req)
+	if err != nil {
+		handleError(c, err, response.CodeEmailUpdateFailed, "更新邮箱失败")
+		return
+	}
+	response.Success(c, emailStatusResponse(result))
 }
 
 func refreshTokenModel(userID int64, issuedToken *auth.IssuedToken, tokenHash string) *model.RefreshToken {

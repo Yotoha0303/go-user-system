@@ -20,6 +20,8 @@ const mysqlIntegrationLockName = "go_user_system_integration_tests"
 const createUsersTableSQL = `CREATE TABLE users (
 	id BIGINT NOT NULL AUTO_INCREMENT,
 	username VARCHAR(64) NOT NULL,
+	email VARCHAR(254) NULL DEFAULT NULL,
+	email_verified_at DATETIME(3) NULL DEFAULT NULL,
 	password_hash VARCHAR(255) NOT NULL,
 	nickname VARCHAR(64) NOT NULL DEFAULT '',
 	status TINYINT NOT NULL DEFAULT 1,
@@ -30,7 +32,25 @@ const createUsersTableSQL = `CREATE TABLE users (
 	deleted_at DATETIME(3) NULL DEFAULT NULL,
 	PRIMARY KEY (id),
 	UNIQUE KEY idx_username (username),
+	UNIQUE KEY idx_users_email (email),
 	KEY idx_users_deleted_at (deleted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`
+
+const createAuthEmailTokensTableSQL = `CREATE TABLE auth_email_tokens (
+	id BIGINT NOT NULL AUTO_INCREMENT,
+	user_id BIGINT NOT NULL,
+	purpose VARCHAR(32) NOT NULL,
+	email VARCHAR(254) NOT NULL,
+	token_hash CHAR(64) NOT NULL,
+	expires_at DATETIME(3) NOT NULL,
+	used_at DATETIME(3) NULL DEFAULT NULL,
+	invalidated_at DATETIME(3) NULL DEFAULT NULL,
+	created_at DATETIME(3) NULL DEFAULT NULL,
+	updated_at DATETIME(3) NULL DEFAULT NULL,
+	PRIMARY KEY (id),
+	UNIQUE KEY uk_auth_email_tokens_hash (token_hash),
+	KEY idx_auth_email_tokens_user_purpose (user_id, purpose, created_at),
+	KEY idx_auth_email_tokens_expires_at (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`
 
 //nolint:gosec // Schema column names are not credentials.
@@ -153,6 +173,13 @@ func CreateUsersTable(t testing.TB, db *gorm.DB) {
 
 	if err := db.Exec(createUsersTableSQL).Error; err != nil {
 		t.Fatalf("create users table failed: %v", err)
+	}
+}
+
+func CreateAuthEmailTokensTable(t testing.TB, db *gorm.DB) {
+	t.Helper()
+	if err := db.Exec(createAuthEmailTokensTableSQL).Error; err != nil {
+		t.Fatalf("create auth email tokens table failed: %v", err)
 	}
 }
 

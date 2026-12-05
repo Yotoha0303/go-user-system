@@ -38,120 +38,130 @@ func validatePassword(password string) error {
 	return nil
 }
 
-func (s *UserService) Register(ctx context.Context, req request.RegisterRequest) error {
-
+func (s *UserService) Register(ctx context.Context, req request.RegisterRequest) (*RegisterResult, error) {
 	username := strings.TrimSpace(req.Username)
-
 	if len(username) < 3 {
-		return ErrUsernameTooShort
+		return nil, ErrUsernameTooShort
 	}
-
 	if err := validatePassword(req.Password); err != nil {
-		return err
+		return nil, err
 	}
-
+	var email *string
+	if strings.TrimSpace(req.Email) != "" {
+		normalized, err := NormalizeEmail(req.Email)
+		if err != nil {
+			return nil, err
+		}
+		email = &normalized
+	}
 	if err := s.ensureDB(); err != nil {
-		return err
+		return nil, err
 	}
 
 	userInfo, err := s.store.GetUserByUsername(ctx, s.db, username)
 	if err == nil && userInfo != nil {
-		return ErrUsernameAlreadyExists
+		return nil, ErrUsernameAlreadyExists
 	}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return apperror.Wrap(
-			http.StatusInternalServerError,
-			response.CodeRegisterFailed,
-			"注册失败",
-			err,
-		)
+		return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeRegisterFailed, "注册失败", err)
+	}
+	if email != nil {
+		existing, err := s.store.GetUserByEmail(ctx, s.db, *email)
+		if err == nil && existing != nil {
+			return nil, ErrEmailAlreadyExists
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeRegisterFailed, "注册失败", err)
+		}
 	}
 
 	hashBytes, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
-		return apperror.Wrap(
-			http.StatusInternalServerError,
-			response.CodeRegisterFailed,
-			"注册失败",
-			err,
-		)
+		return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeRegisterFailed, "注册失败", err)
 	}
 	user := model.User{
 		Username:     username,
+		Email:        email,
 		PasswordHash: string(hashBytes),
 		Nickname:     username,
 		Status:       model.UserStatusActive,
 	}
 
-	if s.rbacRepo == nil {
-		if err := s.store.CreateUser(ctx, s.db, &user); err != nil {
-			return apperror.Wrap(
-				http.StatusInternalServerError,
-				response.CodeRegisterFailed,
-				"注册失败",
-				err,
-			)
-		}
-		return nil
-	}
-
-	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var verificationToken string
+	create := func(tx *gorm.DB) error {
 		if err := s.store.CreateUser(ctx, tx, &user); err != nil {
 			return err
 		}
-		return s.rbacRepo.AssignRoleToUserByCode(ctx, tx, user.ID, model.RoleCodeUser)
-	}); err != nil {
-		return apperror.Wrap(
-			http.StatusInternalServerError,
-			response.CodeRegisterFailed,
-			"注册失败",
-			err,
-		)
+		if s.rbacRepo != nil {
+			if err := s.rbacRepo.AssignRoleToUserByCode(ctx, tx, user.ID, model.RoleCodeUser); err != nil {
+				return err
+			}
+		}
+		if email != nil && s.emailConfigured() {
+			var err error
+			verificationToken, err = s.createEmailTokenTx(ctx, tx, user.ID, model.AuthEmailTokenPurposeVerify, *email, emailVerificationTTL)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	return nil
+	if s.rbacRepo == nil && email == nil {
+		err = create(s.db)
+	} else {
+		err = s.db.WithContext(ctx).Transaction(create)
+	}
+	if err != nil {
+		if isUniqueViolation(err, "idx_users_email", "users.email") {
+			return nil, ErrEmailAlreadyExists
+		}
+		if isUniqueViolation(err, "idx_username", "users.username") {
+			return nil, ErrUsernameAlreadyExists
+		}
+		return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeRegisterFailed, "注册失败", err)
+	}
+
+	status := EmailDeliveryNotRequired
+	if email != nil {
+		if !s.emailConfigured() {
+			status = EmailDeliveryNotConfigured
+		} else {
+			status = s.sendEmailLink(ctx, *email, model.AuthEmailTokenPurposeVerify, verificationToken)
+		}
+	}
+	return &RegisterResult{User: &user, DeliveryStatus: status}, nil
 }
 
 func (s *UserService) Login(ctx context.Context, req request.LoginRequest) (*model.User, error) {
-	username := strings.TrimSpace(req.Username)
-
+	identifier := strings.TrimSpace(req.LoginIdentifier())
+	if identifier == "" {
+		return nil, ErrInvalidCredentials
+	}
 	if err := s.ensureDB(); err != nil {
 		return nil, err
 	}
 
-	user, err := s.store.GetUserByUsername(ctx, s.db, username)
-
+	users, err := s.store.GetUsersByIdentifier(ctx, s.db, identifier)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(req.Password))
-			return nil, ErrInvalidCredentials
-		}
-		return nil, apperror.Wrap(
-			http.StatusInternalServerError,
-			response.CodeLoginFailed,
-			"登录错误",
-			err,
-		)
+		return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeLoginFailed, "登录错误", err)
 	}
-
+	if len(users) != 1 {
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(req.Password))
+		return nil, ErrInvalidCredentials
+	}
+	user := &users[0]
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
 		return nil, ErrInvalidCredentials
 	}
-
 	if user.Status != model.UserStatusActive {
 		return nil, ErrInvalidCredentials
 	}
 
-	lastLoginAt := time.Now()
+	lastLoginAt := s.currentTime()
 	if err := s.store.UpdateLastLoginAtByID(ctx, s.db, user.ID, lastLoginAt); err != nil {
-		return nil, apperror.Wrap(
-			http.StatusInternalServerError,
-			response.CodeLoginFailed,
-			"登录错误",
-			err,
-		)
+		return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeLoginFailed, "登录错误", err)
 	}
 	user.LastLoginAt = &lastLoginAt
-
 	return user, nil
 }
 

@@ -2,12 +2,39 @@ package request
 
 type RegisterRequest struct {
 	Username string `json:"username" binding:"required"`
+	Email    string `json:"email"`
 	Password string `json:"password" binding:"required,min=12,max=72" minLength:"12" maxLength:"72"`
 }
 
 type LoginRequest struct {
-	Username string `json:"username" binding:"required"`
-	Password string `json:"password" binding:"required"`
+	Identifier string `json:"identifier"`
+	Username   string `json:"username"`
+	Password   string `json:"password" binding:"required"`
+}
+
+func (r LoginRequest) LoginIdentifier() string {
+	if r.Identifier != "" {
+		return r.Identifier
+	}
+	return r.Username
+}
+
+type VerifyEmailRequest struct {
+	Token string `json:"token" binding:"required"`
+}
+
+type ForgotPasswordRequest struct {
+	Email string `json:"email" binding:"required"`
+}
+
+type ResetPasswordRequest struct {
+	Token       string `json:"token" binding:"required"`
+	NewPassword string `json:"new_password" binding:"required,min=12,max=72" minLength:"12" maxLength:"72"`
+}
+
+type UpdateEmailRequest struct {
+	Email           string `json:"email" binding:"required"`
+	CurrentPassword string `json:"current_password" binding:"required"`
 }
 
 type UpdateProfileRequest struct {

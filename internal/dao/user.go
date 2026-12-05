@@ -18,6 +18,27 @@ func GetUserByUsername(ctx context.Context, db *gorm.DB, username string) (*mode
 	return &user, withContext(ctx, db).Where("username =?", username).First(&user).Error
 }
 
+func GetUserByEmail(ctx context.Context, db *gorm.DB, email string) (*model.User, error) {
+	var user model.User
+	return &user, withContext(ctx, db).Where("lower(email) = lower(?)", email).First(&user).Error
+}
+
+func GetUsersByIdentifier(ctx context.Context, db *gorm.DB, identifier string) ([]model.User, error) {
+	var users []model.User
+	err := withContext(ctx, db).
+		Where("lower(username) = lower(?) OR lower(email) = lower(?)", identifier, identifier).
+		Order("id ASC").
+		Find(&users).Error
+	return users, err
+}
+
+func UpdateEmailByID(ctx context.Context, db *gorm.DB, id int64, email string) error {
+	return withContext(ctx, db).Where("id = ?", id).Model(&model.User{}).Updates(map[string]interface{}{
+		"email":             email,
+		"email_verified_at": nil,
+	}).Error
+}
+
 func GetUserByID(ctx context.Context, db *gorm.DB, id int64) (*model.User, error) {
 	var user model.User
 	return &user, withContext(ctx, db).Where("id = ?", id).First(&user).Error

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/mail"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +24,7 @@ type Config struct {
 	Redis       RedisConfig  `yaml:"redis"`
 	JWT         JWTConfig    `yaml:"jwt"`
 	Auth        AuthConfig   `yaml:"auth"`
+	Email       EmailConfig  `yaml:"email"`
 	HttpServer  HttpServer   `yaml:"http"`
 }
 
@@ -51,6 +54,20 @@ type RedisConfig struct {
 	ReadTimeout  time.Duration `yaml:"readTimeout"`
 	WriteTimeout time.Duration `yaml:"writeTimeout"`
 	PingTimeout  time.Duration `yaml:"pingTimeout"`
+}
+
+type EmailConfig struct {
+	SMTPHost      string `yaml:"smtpHost"`
+	SMTPPort      int    `yaml:"smtpPort"`
+	SMTPUsername  string `yaml:"smtpUsername"`
+	SMTPPassword  string `yaml:"-"`
+	SMTPFrom      string `yaml:"smtpFrom"`
+	SMTPTLSMode   string `yaml:"smtpTlsMode"`
+	PublicBaseURL string `yaml:"publicBaseUrl"`
+}
+
+func (c EmailConfig) Configured() bool {
+	return strings.TrimSpace(c.SMTPHost) != "" && strings.TrimSpace(c.SMTPFrom) != "" && strings.TrimSpace(c.PublicBaseURL) != ""
 }
 
 type AuthConfig struct {
@@ -127,6 +144,7 @@ var (
 	ErrTrustedProxyInvalid                = errors.New("trusted proxy must be an IP address or CIDR")
 	ErrProductionRedisRequired            = errors.New("production environment requires Redis authentication state")
 	ErrProductionSecureCookieRequired     = errors.New("production environment requires secure refresh cookies")
+	ErrEmailConfigInvalid                 = errors.New("email configuration is invalid")
 )
 
 func (c Config) Validate() error {
@@ -249,6 +267,35 @@ func (c Config) Validate() error {
 		}
 		if _, _, err := net.ParseCIDR(trustedProxy); err != nil {
 			return fmt.Errorf("%w: %q", ErrTrustedProxyInvalid, trustedProxy)
+		}
+	}
+
+	emailCfg := c.Email
+	emailValues := []string{emailCfg.SMTPHost, emailCfg.SMTPUsername, emailCfg.SMTPPassword, emailCfg.SMTPFrom, emailCfg.PublicBaseURL}
+	emailConfigured := false
+	for _, value := range emailValues {
+		if strings.TrimSpace(value) != "" {
+			emailConfigured = true
+		}
+	}
+	if emailConfigured {
+		if strings.TrimSpace(emailCfg.SMTPHost) == "" || strings.TrimSpace(emailCfg.SMTPFrom) == "" || strings.TrimSpace(emailCfg.PublicBaseURL) == "" {
+			return fmt.Errorf("%w: SMTP_HOST, SMTP_FROM and AUTH_PUBLIC_BASE_URL are required together", ErrEmailConfigInvalid)
+		}
+		if emailCfg.SMTPPort <= 0 || emailCfg.SMTPPort > 65535 {
+			return fmt.Errorf("%w: SMTP_PORT is invalid", ErrEmailConfigInvalid)
+		}
+		switch strings.ToLower(strings.TrimSpace(emailCfg.SMTPTLSMode)) {
+		case "starttls", "tls", "none":
+		default:
+			return fmt.Errorf("%w: SMTP_TLS_MODE must be starttls, tls or none", ErrEmailConfigInvalid)
+		}
+		if _, err := mail.ParseAddress(strings.TrimSpace(emailCfg.SMTPFrom)); err != nil {
+			return fmt.Errorf("%w: SMTP_FROM is invalid", ErrEmailConfigInvalid)
+		}
+		publicURL, err := url.Parse(strings.TrimSpace(emailCfg.PublicBaseURL))
+		if err != nil || (publicURL.Scheme != "http" && publicURL.Scheme != "https") || publicURL.Host == "" || publicURL.User != nil || publicURL.RawQuery != "" || publicURL.Fragment != "" {
+			return fmt.Errorf("%w: AUTH_PUBLIC_BASE_URL must be an HTTP(S) origin without credentials, query or fragment", ErrEmailConfigInvalid)
 		}
 	}
 
@@ -478,6 +525,31 @@ func applyEnvOverrides(cfg *Config) error {
 	if v := os.Getenv("TRUSTED_PROXIES"); v != "" {
 		cfg.HttpServer.TrustedProxies = splitCommaSeparated(v)
 	}
+	if v := os.Getenv("SMTP_HOST"); v != "" {
+		cfg.Email.SMTPHost = v
+	}
+	if v := os.Getenv("SMTP_PORT"); v != "" {
+		port, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("invalid SMTP_PORT: %w", err)
+		}
+		cfg.Email.SMTPPort = port
+	}
+	if v := os.Getenv("SMTP_USERNAME"); v != "" {
+		cfg.Email.SMTPUsername = v
+	}
+	if v := os.Getenv("SMTP_PASSWORD"); v != "" {
+		cfg.Email.SMTPPassword = v
+	}
+	if v := os.Getenv("SMTP_FROM"); v != "" {
+		cfg.Email.SMTPFrom = v
+	}
+	if v := os.Getenv("SMTP_TLS_MODE"); v != "" {
+		cfg.Email.SMTPTLSMode = v
+	}
+	if v := os.Getenv("AUTH_PUBLIC_BASE_URL"); v != "" {
+		cfg.Email.PublicBaseURL = v
+	}
 	return nil
 }
 
@@ -486,6 +558,15 @@ func applyDefaults(cfg *Config) {
 	jwt := &cfg.JWT
 	redis := &cfg.Redis
 	loginRateLimit := &cfg.Auth.LoginRateLimit
+	emailCfg := &cfg.Email
+	if emailCfg.SMTPPort == 0 {
+		emailCfg.SMTPPort = 587
+	}
+	if strings.TrimSpace(emailCfg.SMTPTLSMode) == "" {
+		emailCfg.SMTPTLSMode = "starttls"
+	}
+	emailCfg.SMTPTLSMode = strings.ToLower(strings.TrimSpace(emailCfg.SMTPTLSMode))
+	emailCfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(emailCfg.PublicBaseURL), "/")
 
 	if strings.TrimSpace(cfg.Environment) == "" {
 		cfg.Environment = "development"

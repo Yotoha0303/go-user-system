@@ -13,6 +13,12 @@ var (
 	CodeUserPasswordNoDifference = 2006
 	CodeUpdateUserPasswordFailed = 2007
 	CodeLoginRateLimited         = 2008
+	CodeEmailAlreadyExists       = 2009
+	CodeEmailInvalid             = 2010
+	CodeEmailTokenInvalid        = 2011
+	CodeEmailDeliveryUnavailable = 2012
+	CodeEmailRateLimited         = 2013
+	CodeEmailUpdateFailed        = 2014
 
 	CodeTokenGenerateFailed   = 3001
 	CodeTokenUserMissing      = 3002
