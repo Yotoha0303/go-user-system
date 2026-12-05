@@ -17,6 +17,7 @@ import (
 const (
 	resendEndpoint   = "https://api.resend.com/emails"
 	sendGridEndpoint = "https://api.sendgrid.com/v3/mail/send"
+	brevoEndpoint    = "https://api.brevo.com/v3/smtp/email"
 )
 
 // APIConfig configures a transactional email HTTPS API provider.
@@ -51,7 +52,9 @@ func (m *APIMailer) Configured() bool {
 	if m == nil || m.config.APIKey == "" || m.config.From == "" {
 		return false
 	}
-	if m.config.Provider != "resend" && m.config.Provider != "sendgrid" {
+	switch m.config.Provider {
+	case "resend", "sendgrid", "brevo":
+	default:
 		return false
 	}
 	_, err := mail.ParseAddress(m.config.From)
@@ -60,15 +63,23 @@ func (m *APIMailer) Configured() bool {
 
 func (m *APIMailer) endpoint() string {
 	if m.config.BaseURL != "" {
-		if m.config.Provider == "resend" {
+		switch m.config.Provider {
+		case "resend":
 			return m.config.BaseURL + "/emails"
+		case "brevo":
+			return m.config.BaseURL + "/v3/smtp/email"
+		default:
+			return m.config.BaseURL + "/v3/mail/send"
 		}
-		return m.config.BaseURL + "/v3/mail/send"
 	}
-	if m.config.Provider == "resend" {
+	switch m.config.Provider {
+	case "resend":
 		return resendEndpoint
+	case "brevo":
+		return brevoEndpoint
+	default:
+		return sendGridEndpoint
 	}
-	return sendGridEndpoint
 }
 
 func htmlBody(body string) string {
@@ -91,6 +102,14 @@ func (m *APIMailer) payload(from *mail.Address, recipient *mail.Address, subject
 	fromPayload := map[string]string{"email": from.Address}
 	if from.Name != "" {
 		fromPayload["name"] = from.Name
+	}
+	if m.config.Provider == "brevo" {
+		return map[string]any{
+			"sender":      fromPayload,
+			"to":          []map[string]string{{"email": recipient.Address}},
+			"subject":     subject,
+			"textContent": body,
+		}
 	}
 	return map[string]any{
 		"personalizations": []map[string]any{
@@ -125,7 +144,11 @@ func (m *APIMailer) Send(ctx context.Context, to string, subject string, body st
 	if err != nil {
 		return fmt.Errorf("create %s email api request: %w", m.config.Provider, err)
 	}
-	request.Header.Set("Authorization", "Bearer "+m.config.APIKey)
+	if m.config.Provider == "brevo" {
+		request.Header.Set("api-key", m.config.APIKey)
+	} else {
+		request.Header.Set("Authorization", "Bearer "+m.config.APIKey)
+	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 

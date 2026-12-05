@@ -35,7 +35,7 @@ func New(config Config) Mailer {
 		provider = "smtp"
 	}
 	switch provider {
-	case "resend", "sendgrid":
+	case "resend", "sendgrid", "brevo":
 		return NewAPIMailer(APIConfig{Provider: provider, APIKey: config.APIKey, From: config.From})
 	case "smtp":
 		smtpConfig := config.SMTP

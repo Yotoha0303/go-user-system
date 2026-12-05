@@ -11,6 +11,7 @@ func TestValidateEmailConfig(t *testing.T) {
 		{name: "unconfigured public URL only", config: EmailConfig{PublicBaseURL: "https://knowtrace.example"}},
 		{name: "resend valid", config: EmailConfig{Provider: "resend", APIKey: "key", From: "no-reply@example.com", PublicBaseURL: "https://knowtrace.example"}},
 		{name: "sendgrid valid", config: EmailConfig{Provider: "sendgrid", APIKey: "key", From: "KnowTrace <no-reply@example.com>", PublicBaseURL: "https://knowtrace.example"}},
+		{name: "brevo valid", config: EmailConfig{Provider: "brevo", APIKey: "key", From: "KnowTrace <no-reply@example.com>", PublicBaseURL: "https://knowtrace.example"}},
 		{name: "api missing key", config: EmailConfig{Provider: "resend", From: "no-reply@example.com", PublicBaseURL: "https://knowtrace.example"}, wantErr: true},
 		{name: "api missing from", config: EmailConfig{Provider: "sendgrid", APIKey: "key", PublicBaseURL: "https://knowtrace.example"}, wantErr: true},
 		{name: "unknown provider", config: EmailConfig{Provider: "other", APIKey: "key", From: "no-reply@example.com", PublicBaseURL: "https://knowtrace.example"}, wantErr: true},

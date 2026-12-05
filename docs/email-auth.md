@@ -13,7 +13,7 @@
 
 ## 发信配置
 
-Render Free 会封 SMTP 的 25/465/587 出站端口，必须使用 Resend 或 SendGrid HTTPS API（443）；SMTP 只保留给付费 Render 或自托管。
+Render Free 会封 SMTP 的 25/465/587 出站端口，必须使用 Resend、SendGrid 或 Brevo HTTPS API（443）；SMTP 只保留给付费 Render 或自托管。
 
 Resend（生产需验证自有域名，不要把 `onboarding@resend.dev` 当生产发件人；该测试地址只能给账号本人）：
 
@@ -29,6 +29,15 @@ SendGrid（需 verified sender 或已验证域名）：
 ```text
 EMAIL_PROVIDER=sendgrid
 EMAIL_API_KEY=
+EMAIL_FROM=KnowTrace <no-reply@your-verified-domain.example>
+AUTH_PUBLIC_BASE_URL=https://your-knowtrace-domain.example
+```
+
+Brevo（需先在 Brevo 注册并验证发件人；使用已认证域名时，`EMAIL_FROM` 的域名必须与认证域名一致）：
+
+```text
+EMAIL_PROVIDER=brevo
+EMAIL_API_KEY=<secret>
 EMAIL_FROM=KnowTrace <no-reply@your-verified-domain.example>
 AUTH_PUBLIC_BASE_URL=https://your-knowtrace-domain.example
 ```

@@ -320,7 +320,7 @@ func validateEmailConfig(emailCfg EmailConfig) error {
 		return nil
 	}
 	switch provider {
-	case "resend", "sendgrid":
+	case "resend", "sendgrid", "brevo":
 		if strings.TrimSpace(emailCfg.APIKey) == "" || from == "" || strings.TrimSpace(emailCfg.PublicBaseURL) == "" {
 			return fmt.Errorf("%w: EMAIL_API_KEY, EMAIL_FROM and AUTH_PUBLIC_BASE_URL are required together for %s", ErrEmailConfigInvalid, provider)
 		}
@@ -337,7 +337,7 @@ func validateEmailConfig(emailCfg EmailConfig) error {
 			return fmt.Errorf("%w: SMTP_TLS_MODE must be starttls, tls or none", ErrEmailConfigInvalid)
 		}
 	default:
-		return fmt.Errorf("%w: EMAIL_PROVIDER must be resend, sendgrid or smtp", ErrEmailConfigInvalid)
+		return fmt.Errorf("%w: EMAIL_PROVIDER must be resend, sendgrid, brevo or smtp", ErrEmailConfigInvalid)
 	}
 	if _, err := mail.ParseAddress(from); err != nil {
 		return fmt.Errorf("%w: EMAIL_FROM is invalid", ErrEmailConfigInvalid)
