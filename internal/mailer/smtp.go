@@ -51,11 +51,11 @@ func (m *SMTPMailer) Send(ctx context.Context, to string, subject string, body s
 	}
 	from, err := mail.ParseAddress(m.config.From)
 	if err != nil {
-		return fmt.Errorf("parse smtp from: %w", err)
+		return errors.New("parse smtp from failed")
 	}
 	recipient, err := mail.ParseAddress(to)
 	if err != nil {
-		return fmt.Errorf("parse recipient: %w", err)
+		return errors.New("parse recipient failed")
 	}
 	address := net.JoinHostPort(m.config.Host, strconv.Itoa(m.config.Port))
 	dialer := net.Dialer{Timeout: 10 * time.Second}
