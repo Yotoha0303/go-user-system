@@ -1,7 +1,7 @@
 package request
 
 type RegisterRequest struct {
-	Username string `json:"username" binding:"required"`
+	Username string `json:"username" binding:"omitempty,max=64"`
 	Email    string `json:"email"`
 	Password string `json:"password" binding:"required,min=12,max=72" minLength:"12" maxLength:"72"`
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -38,9 +39,47 @@ func validatePassword(password string) error {
 	return nil
 }
 
+func generatedUsernameBase(email string) string {
+	local, _, _ := strings.Cut(email, "@")
+	var builder strings.Builder
+	lastSeparator := false
+	for _, r := range strings.ToLower(local) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			builder.WriteRune(r)
+			lastSeparator = false
+			continue
+		}
+		if builder.Len() > 0 && !lastSeparator {
+			builder.WriteByte('-')
+			lastSeparator = true
+		}
+	}
+	base := strings.Trim(builder.String(), "-_")
+	if len(base) > 48 {
+		base = strings.Trim(base[:48], "-_")
+	}
+	if len(base) < 3 {
+		if base == "" {
+			base = "user"
+		} else {
+			base = "user-" + base
+		}
+	}
+	return base
+}
+
+func generatedUsername(email string, attempt int) string {
+	base := generatedUsernameBase(email)
+	if attempt == 0 {
+		return base
+	}
+	return fmt.Sprintf("%s-%d", base, attempt+1)
+}
+
 func (s *UserService) Register(ctx context.Context, req request.RegisterRequest) (*RegisterResult, error) {
 	username := strings.TrimSpace(req.Username)
-	if len(username) < 3 {
+	autoUsername := username == ""
+	if !autoUsername && (len(username) < 3 || len(username) > 64) {
 		return nil, ErrUsernameTooShort
 	}
 	if err := validatePassword(req.Password); err != nil {
@@ -54,16 +93,11 @@ func (s *UserService) Register(ctx context.Context, req request.RegisterRequest)
 		}
 		email = &normalized
 	}
+	if autoUsername && email == nil {
+		return nil, ErrUsernameTooShort
+	}
 	if err := s.ensureDB(); err != nil {
 		return nil, err
-	}
-
-	userInfo, err := s.store.GetUserByUsername(ctx, s.db, username)
-	if err == nil && userInfo != nil {
-		return nil, ErrUsernameAlreadyExists
-	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeRegisterFailed, "注册失败", err)
 	}
 	if email != nil {
 		existing, err := s.store.GetUserByEmail(ctx, s.db, *email)
@@ -79,46 +113,72 @@ func (s *UserService) Register(ctx context.Context, req request.RegisterRequest)
 	if err != nil {
 		return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeRegisterFailed, "注册失败", err)
 	}
-	user := model.User{
-		Username:     username,
-		Email:        email,
-		PasswordHash: string(hashBytes),
-		Nickname:     username,
-		Status:       model.UserStatusActive,
-	}
 
+	var user model.User
 	var verificationToken string
-	create := func(tx *gorm.DB) error {
-		if err := s.store.CreateUser(ctx, tx, &user); err != nil {
-			return err
+	for attempt := 0; attempt < 1000; attempt++ {
+		candidate := username
+		if autoUsername {
+			candidate = generatedUsername(*email, attempt)
 		}
-		if s.rbacRepo != nil {
-			if err := s.rbacRepo.AssignRoleToUserByCode(ctx, tx, user.ID, model.RoleCodeUser); err != nil {
+		userInfo, lookupErr := s.store.GetUserByUsername(ctx, s.db, candidate)
+		if lookupErr == nil && userInfo != nil {
+			if autoUsername {
+				continue
+			}
+			return nil, ErrUsernameAlreadyExists
+		}
+		if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+			return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeRegisterFailed, "注册失败", lookupErr)
+		}
+
+		user = model.User{
+			Username:     candidate,
+			Email:        email,
+			PasswordHash: string(hashBytes),
+			Nickname:     candidate,
+			Status:       model.UserStatusActive,
+		}
+		verificationToken = ""
+		create := func(tx *gorm.DB) error {
+			if err := s.store.CreateUser(ctx, tx, &user); err != nil {
 				return err
 			}
-		}
-		if email != nil && s.emailConfigured() {
-			var err error
-			verificationToken, err = s.createEmailTokenTx(ctx, tx, user.ID, model.AuthEmailTokenPurposeVerify, *email, emailVerificationTTL)
-			if err != nil {
-				return err
+			if s.rbacRepo != nil {
+				if err := s.rbacRepo.AssignRoleToUserByCode(ctx, tx, user.ID, model.RoleCodeUser); err != nil {
+					return err
+				}
 			}
+			if email != nil && s.emailConfigured() {
+				var err error
+				verificationToken, err = s.createEmailTokenTx(ctx, tx, user.ID, model.AuthEmailTokenPurposeVerify, *email, emailVerificationTTL)
+				if err != nil {
+					return err
+				}
+			}
+			return nil
 		}
-		return nil
-	}
-	if s.rbacRepo == nil && email == nil {
-		err = create(s.db)
-	} else {
-		err = s.db.WithContext(ctx).Transaction(create)
-	}
-	if err != nil {
+		if s.rbacRepo == nil && email == nil {
+			err = create(s.db)
+		} else {
+			err = s.db.WithContext(ctx).Transaction(create)
+		}
+		if err == nil {
+			break
+		}
 		if isUniqueViolation(err, "idx_users_email", "users.email") {
 			return nil, ErrEmailAlreadyExists
 		}
 		if isUniqueViolation(err, "idx_username", "users.username") {
+			if autoUsername {
+				continue
+			}
 			return nil, ErrUsernameAlreadyExists
 		}
 		return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeRegisterFailed, "注册失败", err)
+	}
+	if user.Username == "" {
+		return nil, apperror.Wrap(http.StatusInternalServerError, response.CodeRegisterFailed, "注册失败", errors.New("could not allocate a unique username"))
 	}
 
 	status := EmailDeliveryNotRequired

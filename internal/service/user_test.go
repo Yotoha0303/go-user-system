@@ -108,6 +108,9 @@ func openServiceDryRunDB(t *testing.T) *gorm.DB {
 
 type fakeUserStore struct {
 	userByUsername       *model.User
+	existingUsernames    map[string]bool
+	createErrs           []error
+	createCalls          int
 	userByUsernameErr    error
 	userByEmail          *model.User
 	userByEmailErr       error
@@ -141,12 +144,21 @@ type fakeRBACRepo struct {
 
 func (s *fakeUserStore) CreateUser(ctx context.Context, db *gorm.DB, user *model.User) error {
 	s.createCalled = true
+	s.createCalls++
 	s.createdUser = user
+	if len(s.createErrs) > 0 {
+		err := s.createErrs[0]
+		s.createErrs = s.createErrs[1:]
+		return err
+	}
 	return s.createErr
 }
 
 func (s *fakeUserStore) GetUserByUsername(ctx context.Context, db *gorm.DB, username string) (*model.User, error) {
 	s.getUsernameInput = username
+	if s.existingUsernames[username] {
+		return &model.User{ID: 1, Username: username}, nil
+	}
 	return s.userByUsername, s.userByUsernameErr
 }
 
@@ -1007,5 +1019,59 @@ func TestUserServiceIntegrationRejectsDisabledUser(t *testing.T) {
 	err = userService.UpdateNickname(ctx, disabledUser.ID, "new-nickname")
 	if !errors.Is(err, ErrUserDisabled) {
 		t.Fatalf("expected ErrUserDisabled on nickname update, got %v", err)
+	}
+}
+
+func TestGeneratedUsernameBaseNormalizesEmailPrefix(t *testing.T) {
+	tests := map[string]string{
+		"Alice.Smith+tag@example.com": "alice-smith-tag",
+		"a@example.com":               "user-a",
+		"---@example.com":             "user",
+		"__bob__@example.com":         "bob",
+	}
+	for email, expected := range tests {
+		if got := generatedUsernameBase(email); got != expected {
+			t.Fatalf("generatedUsernameBase(%q) = %q, want %q", email, got, expected)
+		}
+	}
+}
+
+func TestRegisterGeneratesUsernameFromEmailAndSkipsConflicts(t *testing.T) {
+	store := &fakeUserStore{
+		userByUsernameErr: gorm.ErrRecordNotFound,
+		existingUsernames: map[string]bool{"alice-smith": true, "alice-smith-2": true},
+	}
+	userService := newUnitUserService(store)
+	userService.db = openServiceDryRunDB(t)
+
+	result, err := userService.Register(context.Background(), request.RegisterRequest{
+		Email:    "Alice.Smith@example.com",
+		Password: "password1234",
+	})
+	if err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+	if result.User.Username != "alice-smith-3" {
+		t.Fatalf("expected generated username alice-smith-3, got %s", result.User.Username)
+	}
+}
+
+func TestRegisterRetriesGeneratedUsernameAfterUniqueRace(t *testing.T) {
+	store := &fakeUserStore{
+		userByUsernameErr: gorm.ErrRecordNotFound,
+		createErrs:        []error{errors.New("duplicate key value violates unique constraint idx_username")},
+	}
+	userService := newUnitUserService(store)
+	userService.db = openServiceDryRunDB(t)
+
+	result, err := userService.Register(context.Background(), request.RegisterRequest{
+		Email:    "alice@example.com",
+		Password: "password1234",
+	})
+	if err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+	if result.User.Username != "alice-2" || store.createCalls != 2 {
+		t.Fatalf("expected alice-2 after two creates, got username=%s calls=%d", result.User.Username, store.createCalls)
 	}
 }
